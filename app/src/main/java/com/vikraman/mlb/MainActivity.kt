@@ -46,7 +46,6 @@ fun MLBApp(vault: SessionVault) {
     var lastDownloadedPath by remember { mutableStateOf<String?>(null) }
     var selectedUploadName by remember { mutableStateOf<String?>(null) }
     var selectedUploadPath by remember { mutableStateOf<String?>(null) }
-    var uploading by remember { mutableStateOf(false) }
     var connecting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val transferState by TransferState.status.collectAsState()
@@ -144,8 +143,8 @@ fun MLBApp(vault: SessionVault) {
                             }
                         },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
-                        enabled = selectedUploadPath != null && !uploading && vault.load() != null
-                    ) { Text(if (uploading) "Uploading…" else "Upload to Saved Messages") }
+                        enabled = selectedUploadPath != null && vault.load() != null
+                    ) { Text("Upload to Saved Messages") }
                     actions.forEach { action ->
                         FilledTonalButton(
                             onClick = { message = "This MLTB module has not yet been ported to the local Android engine." },
