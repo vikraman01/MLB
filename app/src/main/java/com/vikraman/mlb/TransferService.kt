@@ -5,80 +5,202 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
-object TransferState {
-    val status = MutableStateFlow("Idle")
+interface TransferProgressListener {
+    fun onProgress(current: Long, total: Long)
+    fun isCancelled(): Boolean
 }
 
 class TransferService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val channelId = "mlb_transfers"
     private val notificationId = 4201
+    private lateinit var store: TransferTaskStore
+    private var processingJob: Job? = null
+    @Volatile private var activeTaskId: String? = null
+    @Volatile private var activeCancelSignal: AtomicBoolean? = null
+    @Volatile private var lastNotificationUpdate = 0L
 
     override fun onCreate() {
         super.onCreate()
+        store = TransferTaskStore(this)
+        store.recoverInterruptedTasks()
         createChannel()
+        refreshTasks()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val command = intent ?: return START_NOT_STICKY
-        val action = command.action ?: return START_NOT_STICKY
-        startForeground(notificationId, notification("Preparing transfer…"))
-        scope.launch {
+        if (intent == null) {
+            if (store.hasQueued()) {
+                startForeground(notificationId, notification("Resuming queued transfers…"))
+                ensureProcessing()
+                return START_STICKY
+            }
+            return START_NOT_STICKY
+        }
+
+        startForeground(notificationId, notification("Preparing transfer queue…"))
+        when (intent.action) {
+            ACTION_DOWNLOAD -> {
+                val link = intent.getStringExtra(EXTRA_LINK)?.trim().orEmpty()
+                if (link.isNotBlank()) {
+                    val destination = intent.getStringExtra(EXTRA_DESTINATION) ?: filesDir.absolutePath
+                    store.enqueue("DOWNLOAD", link, destination)
+                }
+            }
+            ACTION_UPLOAD -> {
+                val path = intent.getStringExtra(EXTRA_FILE_PATH).orEmpty()
+                if (path.isNotBlank()) store.enqueue("UPLOAD", path, "")
+            }
+            ACTION_CANCEL_TASK -> cancelTask(intent.getStringExtra(EXTRA_TASK_ID).orEmpty())
+            ACTION_RETRY_TASK -> store.retry(intent.getStringExtra(EXTRA_TASK_ID).orEmpty())
+        }
+        refreshTasks()
+        ensureProcessing()
+        return START_STICKY
+    }
+
+    private fun ensureProcessing() {
+        if (processingJob?.isActive == true) return
+        processingJob = scope.launch {
             try {
-                val session = SessionVault(this@TransferService).load()
-                    ?: error("Import a Telegram session in Settings first.")
-                if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
-                val module = Python.getInstance().getModule("mlb_android.bridge")
-                val raw = when (action) {
-                    ACTION_DOWNLOAD -> {
-                        val link = command.getStringExtra(EXTRA_LINK) ?: error("Missing Telegram message link.")
-                        val destination = command.getStringExtra(EXTRA_DESTINATION) ?: filesDir.absolutePath
-                        TransferState.status.value = "Downloading Telegram message…"
-                        updateNotification("Downloading from Telegram")
-                        module.callAttr("download_telegram_message", session, link, destination).toString()
+                while (true) {
+                    val task = store.nextQueued() ?: break
+                    val cancelSignal = AtomicBoolean(false)
+                    activeTaskId = task.id
+                    activeCancelSignal = cancelSignal
+                    store.updateStatus(task.id, TransferTaskStore.RUNNING, "Starting…")
+                    refreshTasks()
+                    updateNotification("Starting ${task.action.lowercase()}")
+
+                    try {
+                        val result = executeTask(task, cancelSignal)
+                        if (!result.optBoolean("ok")) error(result.optString("error", "Transfer failed."))
+                        val fileName = result.optString("file_name").takeIf { it.isNotBlank() }
+                        val message = if (fileName != null) "Completed: $fileName" else "Completed"
+                        store.updateStatus(task.id, TransferTaskStore.SUCCEEDED, message)
+                    } catch (error: Exception) {
+                        val detail = error.message ?: "Transfer failed."
+                        val cancelled = cancelSignal.get() || detail.contains("cancelled by user", ignoreCase = true)
+                        store.updateStatus(
+                            task.id,
+                            if (cancelled) TransferTaskStore.CANCELLED else TransferTaskStore.FAILED,
+                            if (cancelled) "Cancelled" else detail
+                        )
+                    } finally {
+                        activeTaskId = null
+                        activeCancelSignal = null
                     }
-                    ACTION_UPLOAD -> {
-                        val path = command.getStringExtra(EXTRA_FILE_PATH) ?: error("Missing upload file.")
-                        TransferState.status.value = "Uploading to Telegram Saved Messages…"
-                        updateNotification("Uploading to Telegram")
-                        module.callAttr("upload_to_saved_messages", session, path).toString()
-                    }
-                    else -> error("Unknown transfer operation.")
+                    refreshTasks()
                 }
-                val result = JSONObject(raw)
-                if (!result.optBoolean("ok")) error(result.optString("error", "Transfer failed."))
-                val summary = if (action == ACTION_DOWNLOAD) {
-                    "Downloaded: ${result.optString("file_name")}"
-                } else {
-                    "Uploaded: ${result.optString("file_name")}"
-                }
-                TransferState.status.value = summary
-                updateNotification(summary)
-            } catch (e: Exception) {
-                val error = e.message ?: "Transfer failed."
-                TransferState.status.value = "Failed: $error"
-                updateNotification("Transfer failed")
             } finally {
                 withContext(Dispatchers.Main) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf(startId)
+                    processingJob = null
+                    refreshTasks()
+                    if (store.hasQueued()) ensureProcessing()
+                    else {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                 }
             }
         }
-        return START_NOT_STICKY
+    }
+
+    private fun executeTask(task: TransferTask, cancelSignal: AtomicBoolean): JSONObject {
+        if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
+        val module = Python.getInstance().getModule("mlb_android.bridge")
+        val listener = object : TransferProgressListener {
+            override fun onProgress(current: Long, total: Long) {
+                val now = SystemClock.elapsedRealtime()
+                store.updateProgress(task.id, current, total, progressText(current, total))
+                refreshTasks()
+                if (now - lastNotificationUpdate > 900L) {
+                    lastNotificationUpdate = now
+                    updateNotification("${task.action.lowercase().replaceFirstChar { it.uppercase() }}: ${progressText(current, total)}")
+                }
+            }
+
+            override fun isCancelled(): Boolean = cancelSignal.get()
+        }
+
+        val raw = when (task.action) {
+            "DOWNLOAD" -> {
+                val target = task.destination.ifBlank { filesDir.absolutePath }
+                if (isTelegramMessageLink(task.input)) {
+                    val session = SessionVault(this).load()
+                        ?: error("Import a Telegram session before downloading private Telegram media.")
+                    module.callAttr("download_telegram_message", session, task.input, target, listener).toString()
+                } else {
+                    module.callAttr("download_direct_url", task.input, target, listener).toString()
+                }
+            }
+            "UPLOAD" -> {
+                val session = SessionVault(this).load()
+                    ?: error("Import a Telegram session before uploading.")
+                module.callAttr("upload_to_saved_messages", session, task.input, listener).toString()
+            }
+            else -> error("Unsupported transfer type: ${task.action}")
+        }
+        return JSONObject(raw)
+    }
+
+    private fun isTelegramMessageLink(value: String): Boolean {
+        val host = runCatching { Uri.parse(value).host?.lowercase() }.getOrNull() ?: return false
+        return host == "t.me" || host.endsWith(".t.me") ||
+            host == "telegram.me" || host.endsWith(".telegram.me")
+    }
+
+    private fun cancelTask(taskId: String) {
+        if (taskId.isBlank()) return
+        if (store.cancelQueued(taskId)) {
+            refreshTasks()
+            return
+        }
+        if (activeTaskId == taskId) {
+            activeCancelSignal?.set(true)
+            store.updateStatus(taskId, TransferTaskStore.RUNNING, "Cancelling…")
+            refreshTasks()
+            updateNotification("Cancelling transfer…")
+        }
+    }
+
+    private fun refreshTasks() {
+        TransferState.publish(store.allTasks())
+    }
+
+    private fun progressText(current: Long, total: Long): String {
+        val currentText = formatBytes(current)
+        return if (total > 0L) "$currentText / ${formatBytes(total)} (${(current * 100L / total).coerceIn(0L, 100L)}%)"
+        else "$currentText transferred"
+    }
+
+    private fun formatBytes(value: Long): String {
+        if (value < 1024L) return "$value B"
+        val units = arrayOf("KB", "MB", "GB", "TB")
+        var amount = value.toDouble()
+        var index = -1
+        do {
+            amount /= 1024.0
+            index++
+        } while (amount >= 1024.0 && index < units.lastIndex)
+        return String.format(java.util.Locale.US, "%.1f %s", amount, units[index])
     }
 
     private fun createChannel() {
@@ -88,24 +210,14 @@ class TransferService : Service() {
         }
     }
 
-    private fun notification(text: String): Notification {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, channelId)
-                .setContentTitle("MLB Manager")
-                .setContentText(text)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setOngoing(true)
-                .build()
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-                .setContentTitle("MLB Manager")
-                .setContentText(text)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setOngoing(true)
-                .build()
-        }
-    }
+    private fun notification(text: String): Notification =
+        NotificationCompat.Builder(this, channelId)
+            .setContentTitle("MLB Manager")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
 
     private fun updateNotification(text: String) {
         getSystemService(NotificationManager::class.java).notify(notificationId, notification(text))
@@ -121,8 +233,11 @@ class TransferService : Service() {
     companion object {
         const val ACTION_DOWNLOAD = "com.vikraman.mlb.DOWNLOAD_TELEGRAM"
         const val ACTION_UPLOAD = "com.vikraman.mlb.UPLOAD_TELEGRAM"
+        const val ACTION_CANCEL_TASK = "com.vikraman.mlb.CANCEL_TASK"
+        const val ACTION_RETRY_TASK = "com.vikraman.mlb.RETRY_TASK"
         const val EXTRA_LINK = "link"
         const val EXTRA_DESTINATION = "destination"
         const val EXTRA_FILE_PATH = "file_path"
+        const val EXTRA_TASK_ID = "task_id"
     }
 }
