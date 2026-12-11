@@ -5,8 +5,10 @@ All work executes inside the Android app process. No remote application server i
 import asyncio
 import json
 import logging
+import math
 import os
 import re
+import tempfile
 from email.message import Message
 from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
@@ -192,12 +194,16 @@ def download_direct_url(url, destination, progress_listener=None):
 
 
 def upload_to_saved_messages(raw_json, file_path, progress_listener=None):
-    """Upload a local file to the authenticated user's Saved Messages."""
+    """Upload a file to Saved Messages, splitting files over 1800 MiB into parts."""
     try:
         api_id, api_hash, session = _session_config(raw_json)
         if not os.path.isfile(file_path):
             raise ValueError("The selected local file does not exist.")
         from pyrogram import Client
+
+        file_size = os.path.getsize(file_path)
+        part_size = 1800 * 1024 * 1024
+        filename = os.path.basename(file_path)
 
         async def _upload():
             client = Client(
@@ -208,15 +214,73 @@ def upload_to_saved_messages(raw_json, file_path, progress_listener=None):
             try:
                 await client.start()
                 me = await client.get_me()
-                sent = await client.send_document(
-                    me.id,
-                    file_path,
-                    progress=_progress_callback(progress_listener),
-                )
+
+                if file_size <= part_size:
+                    sent = await client.send_document(
+                        me.id,
+                        file_path,
+                        progress=_progress_callback(progress_listener),
+                    )
+                    return {
+                        "ok": True,
+                        "message_id": sent.id,
+                        "file_name": filename,
+                        "parts": 1,
+                    }
+
+                total_parts = int(math.ceil(file_size / float(part_size)))
+                sent_bytes = 0
+                sent_message_ids = []
+                with tempfile.TemporaryDirectory(prefix="mlb_upload_parts_") as temp_dir:
+                    with open(file_path, "rb") as source:
+                        for part_number in range(1, total_parts + 1):
+                            part_path = os.path.join(
+                                temp_dir, "{}.part{:03d}".format(filename, part_number)
+                            )
+                            remaining = part_size
+                            written = 0
+                            with open(part_path, "wb") as part_file:
+                                while remaining > 0:
+                                    if progress_listener is not None and progress_listener.isCancelled():
+                                        raise RuntimeError("Transfer cancelled by user.")
+                                    chunk = source.read(min(1024 * 1024, remaining))
+                                    if not chunk:
+                                        break
+                                    part_file.write(chunk)
+                                    written += len(chunk)
+                                    remaining -= len(chunk)
+
+                            if written == 0:
+                                break
+
+                            base_offset = sent_bytes
+
+                            def part_progress(current, total, *_args):
+                                if progress_listener is not None:
+                                    progress_listener.onProgress(base_offset + int(current), file_size)
+                                    if progress_listener.isCancelled():
+                                        raise RuntimeError("Transfer cancelled by user.")
+
+                            caption = "{} — part {}/{}".format(filename, part_number, total_parts)
+                            sent = await client.send_document(
+                                me.id,
+                                part_path,
+                                caption=caption,
+                                progress=part_progress,
+                            )
+                            sent_message_ids.append(sent.id)
+                            sent_bytes += written
+                            if progress_listener is not None:
+                                progress_listener.onProgress(sent_bytes, file_size)
+
+                if sent_bytes != file_size:
+                    raise RuntimeError("Multipart upload ended before all bytes were sent.")
                 return {
                     "ok": True,
-                    "message_id": sent.id,
-                    "file_name": os.path.basename(file_path),
+                    "message_id": sent_message_ids[-1] if sent_message_ids else None,
+                    "file_name": filename,
+                    "parts": len(sent_message_ids),
+                    "message_ids": sent_message_ids,
                 }
             finally:
                 if client.is_connected:
