@@ -3,6 +3,8 @@ package com.vikraman.mlb
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
@@ -11,20 +13,45 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MLBApp() }
+        setContent { MLBApp(SessionVault(this)) }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MLBApp() {
+fun MLBApp(vault: SessionVault) {
+    val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
     var link by remember { mutableStateOf("") }
+    var sessionState by remember {
+        mutableStateOf(if (runCatching { vault.load() }.getOrNull() != null) "Session imported (encrypted)" else "Not connected")
+    }
+    var message by remember { mutableStateOf("") }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val result = runCatching {
+                val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Could not read the selected file.")
+                JSONObject(json)
+                vault.save(json)
+            }
+            if (result.isSuccess) {
+                sessionState = "Session imported (encrypted)"
+                message = "Session JSON encrypted and saved on this device."
+            } else {
+                message = result.exceptionOrNull()?.message ?: "Import failed."
+            }
+        }
+    }
+
     val actions = listOf("Mirror to cloud", "Leech to Telegram", "Clone Google Drive", "Check task status", "Cancel task")
     MaterialTheme(colorScheme = lightColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF315CBB))) {
         Scaffold(
@@ -46,17 +73,17 @@ fun MLBApp() {
                     Text("Choose an action", style = MaterialTheme.typography.titleMedium)
                     actions.forEach { action ->
                         FilledTonalButton(
-                            onClick = { /* Telethon command bridge will be connected in the next phase. */ },
+                            onClick = { message = "Telegram command transport is not connected yet." },
                             modifier = Modifier.fillMaxWidth().height(52.dp),
                             enabled = link.isNotBlank() || action.contains("status", true) || action.contains("cancel", true)
                         ) { Text(action) }
                     }
-                    Text("Connect your MLTB bot account in Settings before starting transfers.", style = MaterialTheme.typography.bodySmall)
+                    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
                 }
                 1 -> Column(Modifier.padding(padding).fillMaxSize().padding(20.dp)) {
                     Text("Tasks", style = MaterialTheme.typography.headlineSmall)
                     ElevatedCard(Modifier.padding(top = 12.dp)) {
-                        Text("No task data yet. Live MLTB status messages will appear here after Telegram is connected.", Modifier.padding(16.dp))
+                        Text("Live MLTB task monitoring will appear here after Telegram transport is integrated.", Modifier.padding(16.dp))
                     }
                 }
                 else -> Column(Modifier.padding(padding).fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -64,9 +91,10 @@ fun MLBApp() {
                     ElevatedCard {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Telegram session", style = MaterialTheme.typography.titleMedium)
-                            Text("Import the session JSON. It will be encrypted with Android Keystore and stored only on this device.")
-                            OutlinedButton(onClick = { /* Add JSON document picker and encrypted persistence. */ }) { Text("Import session JSON") }
-                            Text("Not connected", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+                            Text("Import a JSON session file. Its contents are encrypted using an AES key protected by Android Keystore.")
+                            OutlinedButton(onClick = { picker.launch(arrayOf("application/json", "text/json", "text/plain")) }) { Text("Import session JSON") }
+                            Text(sessionState, color = if (sessionState.startsWith("Not")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                            if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     Text("Standalone app; no separate application server is planned.", style = MaterialTheme.typography.bodySmall)
