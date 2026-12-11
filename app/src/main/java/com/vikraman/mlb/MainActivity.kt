@@ -1,11 +1,18 @@
 package com.vikraman.mlb
 
+import android.content.Context
+import android.content.Intent
 import android.os.Bundle
+import android.os.Environment
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Settings
@@ -15,16 +22,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import org.json.JSONObject
+import androidx.core.content.ContextCompat
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.runtime.collectAsState
-import android.os.Environment
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -43,31 +50,40 @@ fun MLBApp(vault: SessionVault) {
         mutableStateOf(if (runCatching { vault.load() }.getOrNull() != null) "Session imported (encrypted)" else "Not connected")
     }
     var message by remember { mutableStateOf("") }
-    var lastDownloadedPath by remember { mutableStateOf<String?>(null) }
     var selectedUploadName by remember { mutableStateOf<String?>(null) }
     var selectedUploadPath by remember { mutableStateOf<String?>(null) }
     var connecting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val transferState by TransferState.status.collectAsState()
+    val tasks by TransferState.tasks.collectAsState()
+
+    LaunchedEffect(Unit) {
+        val savedTasks = withContext(Dispatchers.IO) { TransferTaskStore(context).allTasks() }
+        TransferState.publish(savedTasks)
+    }
 
     val uploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val copied = runCatching {
-                val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) c.getString(0) else null
+                val name = context.contentResolver.query(
+                    uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
                 } ?: "upload.bin"
                 val target = File(context.cacheDir, "mlb_uploads").apply { mkdirs() }
                 val safeName = name.substringAfterLast("/").take(180)
                 val file = File(target, safeName)
-                context.contentResolver.openInputStream(uri)?.use { input -> FileOutputStream(file).use { output -> input.copyTo(output) } }
-                    ?: error("Unable to read the selected file.")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(file).use { output -> input.copyTo(output) }
+                } ?: error("Unable to read the selected file.")
                 file
             }
             if (copied.isSuccess) {
                 selectedUploadPath = copied.getOrThrow().absolutePath
                 selectedUploadName = copied.getOrThrow().name
                 message = "Ready to upload: $selectedUploadName"
-            } else message = copied.exceptionOrNull()?.message ?: "File selection failed."
+            } else {
+                message = copied.exceptionOrNull()?.message ?: "File selection failed."
+            }
         }
     }
 
@@ -88,119 +104,245 @@ fun MLBApp(vault: SessionVault) {
         }
     }
 
-    val actions = listOf("Mirror to cloud", "Leech to Telegram", "Clone Google Drive", "Check task status", "Cancel task")
     MaterialTheme(colorScheme = lightColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF315CBB))) {
         Scaffold(
-            topBar = { TopAppBar(title = { Text("MLB Manager") }, actions = {
-                IconButton(onClick = { tab = 2 }) { Icon(Icons.Default.Settings, contentDescription = "Settings") }
-            }) },
+            topBar = {
+                TopAppBar(title = { Text("MLB Manager") }, actions = {
+                    IconButton(onClick = { tab = 2 }) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                    }
+                })
+            },
             bottomBar = {
                 NavigationBar {
-                    NavigationBarItem(tab == 0, { tab = 0 }, icon = { Icon(Icons.Default.CloudDownload, null) }, label = { Text("Transfer") })
-                    NavigationBarItem(tab == 1, { tab = 1 }, icon = { Icon(Icons.Default.Speed, null) }, label = { Text("Tasks") })
-                    NavigationBarItem(tab == 2, { tab = 2 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") })
+                    NavigationBarItem(
+                        selected = tab == 0, onClick = { tab = 0 },
+                        icon = { Icon(Icons.Default.CloudDownload, null) }, label = { Text("Transfer") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 1, onClick = { tab = 1 },
+                        icon = { Icon(Icons.Default.Speed, null) }, label = { Text("Tasks") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 2, onClick = { tab = 2 },
+                        icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") }
+                    )
                 }
             }
         ) { padding ->
             when (tab) {
-                0 -> Column(Modifier.padding(padding).fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                0 -> Column(
+                    Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
                     Text("New transfer", style = MaterialTheme.typography.headlineSmall)
-                    OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth(), label = { Text("Paste link or Telegram message link") }, minLines = 3)
-                    Text("Choose an action", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = link,
+                        onValueChange = { link = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Telegram message link or direct HTTP(S) URL") },
+                        minLines = 2,
+                        maxLines = 4
+                    )
                     FilledTonalButton(
                         onClick = {
-                            if (vault.load() == null) {
-                                message = "Import a Telegram session first."
-                            } else {
-                                val target = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
-                                    ?: context.filesDir.absolutePath + "/downloads"
-                                val intent = android.content.Intent(context, TransferService::class.java)
-                                    .setAction(TransferService.ACTION_DOWNLOAD)
-                                    .putExtra(TransferService.EXTRA_LINK, link)
-                                    .putExtra(TransferService.EXTRA_DESTINATION, target)
-                                androidx.core.content.ContextCompat.startForegroundService(context, intent)
-                                message = "Telegram download started in background."
-                            }
+                            val target = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
+                                ?: context.filesDir.absolutePath + "/downloads"
+                            val intent = Intent(context, TransferService::class.java)
+                                .setAction(TransferService.ACTION_DOWNLOAD)
+                                .putExtra(TransferService.EXTRA_LINK, link.trim())
+                                .putExtra(TransferService.EXTRA_DESTINATION, target)
+                            ContextCompat.startForegroundService(context, intent)
+                            message = "Download added to the task queue."
+                            tab = 1
                         },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
-                        enabled = link.isNotBlank() && vault.load() != null
-                    ) { Text("Download Telegram message") }
+                        enabled = link.isNotBlank()
+                    ) {
+                        Text("Download")
+                    }
+                    Divider()
+                    Text("Upload a local file", style = MaterialTheme.typography.titleMedium)
                     OutlinedButton(
                         onClick = { uploadPicker.launch(arrayOf("*/*")) },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text(selectedUploadName ?: "Choose local file to upload") }
+                    ) {
+                        Text(selectedUploadName ?: "Choose file")
+                    }
                     FilledTonalButton(
                         onClick = {
                             val path = selectedUploadPath
                             if (path == null) {
                                 message = "Choose a file first."
+                            } else if (vault.load() == null) {
+                                message = "Import a Telegram session first."
                             } else {
-                                val intent = android.content.Intent(context, TransferService::class.java)
+                                val intent = Intent(context, TransferService::class.java)
                                     .setAction(TransferService.ACTION_UPLOAD)
                                     .putExtra(TransferService.EXTRA_FILE_PATH, path)
-                                androidx.core.content.ContextCompat.startForegroundService(context, intent)
-                                message = "Telegram upload started in background."
+                                ContextCompat.startForegroundService(context, intent)
+                                message = "Upload added to the task queue."
+                                tab = 1
                             }
                         },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         enabled = selectedUploadPath != null && vault.load() != null
-                    ) { Text("Upload to Saved Messages") }
-                    actions.forEach { action ->
-                        FilledTonalButton(
-                            onClick = { message = "This MLTB module has not yet been ported to the local Android engine." },
-                            modifier = Modifier.fillMaxWidth().height(52.dp),
-                            enabled = false
-                        ) { Text("$action — not ported yet") }
+                    ) {
+                        Text("Upload to Telegram Saved Messages")
                     }
-                    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
-                    Text("Transfer engine: $transferState", style = MaterialTheme.typography.bodySmall)
-                    if (lastDownloadedPath != null) Text("Saved in app Downloads: $lastDownloadedPath", style = MaterialTheme.typography.bodySmall)
+                    if (message.isNotBlank()) {
+                        Text(message, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(
+                        "Transfers run on this Android device. No separate application server is used.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
-                1 -> Column(Modifier.padding(padding).fillMaxSize().padding(20.dp)) {
-                    Text("Tasks", style = MaterialTheme.typography.headlineSmall)
-                    ElevatedCard(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                        Text(transferState, Modifier.padding(16.dp))
+
+                1 -> Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Task queue", style = MaterialTheme.typography.headlineSmall)
+                        Text("${tasks.count { it.status == TransferTaskStore.QUEUED }} queued", style = MaterialTheme.typography.labelLarge)
                     }
-                    ElevatedCard(Modifier.padding(top = 12.dp)) {
-                        Text("Live MLTB task monitoring will appear here after Telegram transport is integrated.", Modifier.padding(16.dp))
+                    if (tasks.isEmpty()) {
+                        Text("No transfers yet. Start a download or upload from the Transfer tab.")
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(tasks, key = { it.id }) { task ->
+                                TransferTaskCard(task)
+                            }
+                        }
                     }
                 }
-                else -> Column(Modifier.padding(padding).fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+
+                else -> Column(
+                    Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Text("Connection", style = MaterialTheme.typography.headlineSmall)
                     ElevatedCard {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Telegram session", style = MaterialTheme.typography.titleMedium)
-                            Text("Import a JSON session file. Its contents are encrypted using an AES key protected by Android Keystore.")
-                            OutlinedButton(onClick = { picker.launch(arrayOf("application/json", "text/json", "text/plain")) }) { Text("Import session JSON") }
-                            Text(sessionState, color = if (sessionState.startsWith("Not")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                            FilledTonalButton(onClick = {
-                                connecting = true
-                                message = "Checking Telegram session on this device…"
-                                scope.launch {
-                                    val outcome = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            val sessionJson = vault.load() ?: error("Import a session JSON first.")
-                                            if (!Python.isStarted()) Python.start(AndroidPlatform(context))
-                                            Python.getInstance().getModule("mlb_android.bridge")
-                                                .callAttr("check_session", sessionJson).toString()
+                            Text("Import a Pyrogram/Kurigram JSON session. It is encrypted with an AES key protected by Android Keystore.")
+                            OutlinedButton(onClick = { picker.launch(arrayOf("application/json", "text/json", "text/plain")) }) {
+                                Text("Import session JSON")
+                            }
+                            Text(
+                                sessionState,
+                                color = if (sessionState.startsWith("Not")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    connecting = true
+                                    message = "Checking Telegram session on this device…"
+                                    scope.launch {
+                                        val outcome = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val sessionJson = vault.load() ?: error("Import a session JSON first.")
+                                                if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+                                                Python.getInstance().getModule("mlb_android.bridge")
+                                                    .callAttr("check_session", sessionJson).toString()
+                                            }
+                                        }
+                                        connecting = false
+                                        if (outcome.isSuccess) {
+                                            val result = JSONObject(outcome.getOrThrow())
+                                            if (result.optBoolean("ok")) {
+                                                sessionState = "Connected as @${result.optString("username", "user")}"
+                                                message = "Telegram authentication successful."
+                                            } else {
+                                                message = result.optString("error", "Telegram connection failed.")
+                                            }
+                                        } else {
+                                            message = outcome.exceptionOrNull()?.message ?: "Connection failed."
                                         }
                                     }
-                                    connecting = false
-                                    if (outcome.isSuccess) {
-                                        val result = JSONObject(outcome.getOrThrow())
-                                        if (result.optBoolean("ok")) {
-                                            sessionState = "Connected as @${result.optString("username", "user")}"
-                                            message = "Telegram authentication successful."
-                                        } else message = result.optString("error", "Telegram connection failed.")
-                                    } else message = outcome.exceptionOrNull()?.message ?: "Connection failed."
-                                }
-                            }, enabled = !connecting && vault.load() != null) { Text(if (connecting) "Connecting…" else "Connect to Telegram") }
+                                },
+                                enabled = !connecting && vault.load() != null
+                            ) {
+                                Text(if (connecting) "Connecting…" else "Connect to Telegram")
+                            }
                             if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
                         }
                     }
-                    Text("Standalone app; no separate application server is planned.", style = MaterialTheme.typography.bodySmall)
+                    Text("Direct HTTP(S) downloads do not need a Telegram session.", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun TransferTaskCard(task: TransferTask) {
+    val context = LocalContext.current
+    val active = task.status == TransferTaskStore.QUEUED || task.status == TransferTaskStore.RUNNING
+    val fraction = if (task.totalBytes > 0L) {
+        (task.currentBytes.toFloat() / task.totalBytes.toFloat()).coerceIn(0f, 1f)
+    } else null
+
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    if (task.action == "UPLOAD") "Telegram upload" else "Download",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(task.status, style = MaterialTheme.typography.labelSmall)
+            }
+            Text(task.input, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+            if (fraction != null) {
+                LinearProgressIndicator(progress = fraction, modifier = Modifier.fillMaxWidth())
+                Text(
+                    "${formatBytes(task.currentBytes)} / ${formatBytes(task.totalBytes)}",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            } else if (task.currentBytes > 0L) {
+                Text("${formatBytes(task.currentBytes)} transferred", style = MaterialTheme.typography.labelSmall)
+            }
+            Text(task.message, style = MaterialTheme.typography.bodySmall)
+            if (active || task.status == TransferTaskStore.FAILED || task.status == TransferTaskStore.CANCELLED) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    if (active) {
+                        TextButton(onClick = {
+                            val intent = Intent(context, TransferService::class.java)
+                                .setAction(TransferService.ACTION_CANCEL_TASK)
+                                .putExtra(TransferService.EXTRA_TASK_ID, task.id)
+                            ContextCompat.startForegroundService(context, intent)
+                        }) {
+                            Text("Cancel")
+                        }
+                    } else {
+                        TextButton(onClick = {
+                            val intent = Intent(context, TransferService::class.java)
+                                .setAction(TransferService.ACTION_RETRY_TASK)
+                                .putExtra(TransferService.EXTRA_TASK_ID, task.id)
+                            ContextCompat.startForegroundService(context, intent)
+                        }) {
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatBytes(value: Long): String {
+    if (value < 1024L) return "$value B"
+    val units = arrayOf("KB", "MB", "GB", "TB")
+    var amount = value.toDouble()
+    var index = -1
+    do {
+        amount /= 1024.0
+        index++
+    } while (amount >= 1024.0 && index < units.lastIndex)
+    return String.format(Locale.US, "%.1f %s", amount, units[index])
 }
