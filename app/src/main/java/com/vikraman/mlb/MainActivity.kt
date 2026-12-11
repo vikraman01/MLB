@@ -80,10 +80,10 @@ fun MLBApp(vault: SessionVault) {
                     Text("Choose an action", style = MaterialTheme.typography.titleMedium)
                     actions.forEach { action ->
                         FilledTonalButton(
-                            onClick = { message = "Telegram command transport is not connected yet." },
+                            onClick = { message = "This MLTB module has not yet been ported to the local Android engine." },
                             modifier = Modifier.fillMaxWidth().height(52.dp),
-                            enabled = link.isNotBlank() || action.contains("status", true) || action.contains("cancel", true)
-                        ) { Text(action) }
+                            enabled = false
+                        ) { Text("$action — not ported yet") }
                     }
                     if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
                 }
