@@ -33,7 +33,8 @@ class TransferService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: return START_NOT_STICKY
+        val command = intent ?: return START_NOT_STICKY
+        val action = command.action ?: return START_NOT_STICKY
         startForeground(notificationId, notification("Preparing transfer…"))
         scope.launch {
             try {
@@ -43,7 +44,7 @@ class TransferService : Service() {
                 val module = Python.getInstance().getModule("mlb_android.bridge")
                 val raw = when (action) {
                     ACTION_DOWNLOAD -> {
-                        val link = intent.getStringExtra(EXTRA_LINK) ?: error("Missing Telegram message link.")
+                        val link = command.getStringExtra(EXTRA_LINK) ?: error("Missing Telegram message link.")
                         val destination = intent.getStringExtra(EXTRA_DESTINATION) ?: filesDir.absolutePath
                         TransferState.status.value = "Downloading Telegram message…"
                         updateNotification("Downloading from Telegram")
