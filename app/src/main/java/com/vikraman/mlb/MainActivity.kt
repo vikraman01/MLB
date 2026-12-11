@@ -21,6 +21,7 @@ import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.os.Environment
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,6 +40,7 @@ fun MLBApp(vault: SessionVault) {
         mutableStateOf(if (runCatching { vault.load() }.getOrNull() != null) "Session imported (encrypted)" else "Not connected")
     }
     var message by remember { mutableStateOf("") }
+    var lastDownloadedPath by remember { mutableStateOf<String?>(null) }
     var connecting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -78,6 +80,37 @@ fun MLBApp(vault: SessionVault) {
                     Text("New transfer", style = MaterialTheme.typography.headlineSmall)
                     OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth(), label = { Text("Paste link or Telegram message link") }, minLines = 3)
                     Text("Choose an action", style = MaterialTheme.typography.titleMedium)
+                    FilledTonalButton(
+                        onClick = {
+                            scope.launch {
+                                message = "Downloading from Telegram…"
+                                val resultText = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val sessionJson = vault.load() ?: error("Import and connect a Telegram session first.")
+                                        if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+                                        val target = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
+                                            ?: context.filesDir.absolutePath + "/downloads"
+                                        Python.getInstance().getModule("mlb_android.bridge")
+                                            .callAttr("download_telegram_message", sessionJson, link, target).toString()
+                                    }
+                                }
+                                if (resultText.isSuccess) {
+                                    val result = JSONObject(resultText.getOrThrow())
+                                    if (result.optBoolean("ok")) {
+                                        lastDownloadedPath = result.optString("path")
+                                        message = "Downloaded: ${result.optString("file_name")}"
+                                    } else message = result.optString("error", "Download failed.")
+                                } else message = resultText.exceptionOrNull()?.message ?: "Download failed."
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        enabled = link.isNotBlank() && vault.load() != null
+                    ) { Text("Download Telegram message") }
+                    FilledTonalButton(
+                        onClick = { message = "Choose a local file to upload in the next milestone." },
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        enabled = false
+                    ) { Text("Upload local file — not ported yet") }
                     actions.forEach { action ->
                         FilledTonalButton(
                             onClick = { message = "This MLTB module has not yet been ported to the local Android engine." },
@@ -86,6 +119,7 @@ fun MLBApp(vault: SessionVault) {
                         ) { Text("$action — not ported yet") }
                     }
                     if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+                    if (lastDownloadedPath != null) Text("Saved in app Downloads: $lastDownloadedPath", style = MaterialTheme.typography.bodySmall)
                 }
                 1 -> Column(Modifier.padding(padding).fillMaxSize().padding(20.dp)) {
                     Text("Tasks", style = MaterialTheme.typography.headlineSmall)
