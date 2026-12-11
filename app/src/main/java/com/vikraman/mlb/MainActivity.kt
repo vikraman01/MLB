@@ -163,6 +163,7 @@ fun MLBApp(vault: SessionVault) {
                     }
                     Divider()
                     Text("Upload a local file", style = MaterialTheme.typography.titleMedium)
+                    Text("Files larger than 1800 MiB are automatically sent as numbered parts.", style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(
                         onClick = { uploadPicker.launch(arrayOf("*/*")) },
                         modifier = Modifier.fillMaxWidth()
