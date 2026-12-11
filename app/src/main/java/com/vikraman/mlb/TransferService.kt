@@ -45,13 +45,13 @@ class TransferService : Service() {
                 val raw = when (action) {
                     ACTION_DOWNLOAD -> {
                         val link = command.getStringExtra(EXTRA_LINK) ?: error("Missing Telegram message link.")
-                        val destination = intent.getStringExtra(EXTRA_DESTINATION) ?: filesDir.absolutePath
+                        val destination = command.getStringExtra(EXTRA_DESTINATION) ?: filesDir.absolutePath
                         TransferState.status.value = "Downloading Telegram message…"
                         updateNotification("Downloading from Telegram")
                         module.callAttr("download_telegram_message", session, link, destination).toString()
                     }
                     ACTION_UPLOAD -> {
-                        val path = intent.getStringExtra(EXTRA_FILE_PATH) ?: error("Missing upload file.")
+                        val path = command.getStringExtra(EXTRA_FILE_PATH) ?: error("Missing upload file.")
                         TransferState.status.value = "Uploading to Telegram Saved Messages…"
                         updateNotification("Uploading to Telegram")
                         module.callAttr("upload_to_saved_messages", session, path).toString()
