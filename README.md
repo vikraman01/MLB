@@ -49,14 +49,15 @@ A Telethon StringSession is **not interchangeable** with a Pyrogram/Kurigram ses
 - [x] Add Kurigram as the Telegram client dependency.
 - [x] Add a local Python bridge which authenticates a Pyrogram/Kurigram session and retrieves the account profile.
 - [ ] Port MLTB task/listener/status abstractions to a local task engine.
-- [ ] Port Telegram message resolution and Telegram downloads.
-- [ ] Port Telegram uploads, split handling, and progress reporting.
-- [ ] Add Android foreground transfer service and persistent task storage.
+- [x] Add a Telegram message download adapter and wire it to the Android UI.
+- [x] Add local-file upload to the user account Saved Messages.
+- [x] Run transfers in an Android dataSync foreground service with a persistent notification.
+- [ ] Add persistent task history, live byte-level progress, pause/resume, and cancellation.
 - [ ] Port direct URL and yt-dlp downloads.
 - [ ] Port Google Drive and rclone-compatible remote operations.
 - [ ] Evaluate native Android replacements for aria2, qBittorrent, SABnzbd, JDownloader, FFmpeg, and archive tools.
 
-**The current milestone only validates the embedded Python runtime and Telegram session. It is not yet a working mirror/leech engine, and the transfer buttons remain placeholders.** APK build and on-device Telegram authentication still need CI/device verification.
+**The current milestone includes Telegram session validation, Telegram message download, and local-file upload to Saved Messages. These paths still need a successful CI build and real-device testing. Full MLTB mirror/leech backends and advanced progress/queue features are not yet ported.** APK build and on-device Telegram authentication still need CI/device verification.
 
 ## Build
 
