@@ -4,17 +4,19 @@ A standalone Android adaptation of [Mirror-Leech Telegram Bot (MLTB)](https://gi
 
 ## Project direction
 
-This project is a **direct port/adaptation**, not a remote controller for a separately hosted MLTB bot. The Android device is intended to run the transfer engine locally. No VPS, Docker host, or user-managed application server is part of the design.
+This project is a **direct port/adaptation**, not a remote controller for a separately hosted MLTB bot. The Android device runs the transfer engine locally. No VPS, Docker host, or user-managed application server is part of the design.
 
-MLTB is a Python application built around a Telegram bot process and several external Linux services. The port therefore keeps compatible Python modules where possible and replaces server-only infrastructure with Android-native services or Android-compatible libraries.
+MLTB is a Python application built around a Telegram bot process and several external Linux services. The port keeps compatible Python logic where possible and replaces server-only infrastructure with Android-native services or Android-compatible libraries.
 
 ## Runtime architecture
 
 - Kotlin + Jetpack Compose for the Android UI.
 - Chaquopy embeds CPython in the APK.
-- Kurigram (the Pyrogram-compatible client used by current MLTB) is the initial Telegram MTProto adapter.
-- Android Keystore-backed AES-GCM encryption for imported session JSON.
-- Android foreground service will own long-running transfers; WorkManager is reserved for deferrable/retryable work.
+- Kurigram (the Pyrogram-compatible client used by current MLTB) is the Telegram MTProto adapter.
+- Android Keystore-backed AES-GCM encryption protects imported session JSON.
+- A SQLite-backed local task store records queued, running, successful, failed, and cancelled transfers.
+- A serial Android dataSync foreground service owns long-running transfers and updates its notification.
+- The Python bridge streams HTTP(S) downloads and uses Pyrogram-compatible progress callbacks for Telegram transfers.
 - App-private storage and Android's Storage Access Framework replace fixed server paths.
 
 ## Session format
@@ -33,31 +35,36 @@ The equivalent upstream keys `TELEGRAM_API`, `TELEGRAM_HASH`, and `USER_SESSION_
 
 A Telethon StringSession is **not interchangeable** with a Pyrogram/Kurigram session string. If the only available session is Telethon, it must be exported/generated in the Pyrogram/Kurigram format before using this direct port.
 
-## Porting rules
-
-1. Preserve upstream Python business logic when it does not depend on a server process or unsupported system executable.
-2. Keep the app single-user: Android UI actions call the local Python engine directly instead of sending bot commands to a remote bot.
-3. Replace fixed paths, shell scripts, daemon assumptions, and server-side process managers with Android-compatible implementations.
-4. Never silently expose an unported feature as functional. Features remain marked unavailable until their Android backend is implemented and tested.
-5. Retain the upstream MIT license and attribution for reused code.
-
-## Current implementation status
+## Implemented milestones
 
 - [x] Native Android project shell and navigation.
 - [x] Import JSON session and encrypt it using Android Keystore.
-- [x] Embed CPython using Chaquopy.
-- [x] Add Kurigram as the Telegram client dependency.
-- [x] Add a local Python bridge which authenticates a Pyrogram/Kurigram session and retrieves the account profile.
-- [ ] Port MLTB task/listener/status abstractions to a local task engine.
-- [x] Add a Telegram message download adapter and wire it to the Android UI.
-- [x] Add local-file upload to the user account Saved Messages.
-- [x] Run transfers in an Android dataSync foreground service with a persistent notification.
-- [ ] Add persistent task history, live byte-level progress, pause/resume, and cancellation.
-- [ ] Port direct URL and yt-dlp downloads.
-- [ ] Port Google Drive and rclone-compatible remote operations.
-- [ ] Evaluate native Android replacements for aria2, qBittorrent, SABnzbd, JDownloader, FFmpeg, and archive tools.
+- [x] Embed CPython using Chaquopy and add Kurigram.
+- [x] Authenticate an imported Pyrogram/Kurigram session and display the account.
+- [x] Download media from public and private Telegram message links.
+- [x] Download direct HTTP(S) URLs without requiring a Telegram login.
+- [x] Upload a selected local file to Telegram Saved Messages.
+- [x] Persist transfer tasks and their statuses in a local SQLite database.
+- [x] Process transfers sequentially in an Android foreground service.
+- [x] Show byte progress in the task list and foreground notification.
+- [x] Cancel queued transfers and request cancellation of an active transfer.
+- [x] Retry failed or cancelled transfers.
+- [x] Re-queue interrupted running tasks when Android recreates the transfer service.
+- [x] Correct Android SDK package installation in GitHub Actions and cancel redundant CI runs.
 
-**The current milestone includes Telegram session validation, Telegram message download, and local-file upload to Saved Messages. These paths still need a successful CI build and real-device testing. Full MLTB mirror/leech backends and advanced progress/queue features are not yet ported.** APK build and on-device Telegram authentication still need CI/device verification.
+## Current limitations / next milestones
+
+- [ ] Split large files into multiple Telegram uploads.
+- [ ] Pause/resume and more resilient retry with backoff.
+- [ ] yt-dlp media extraction and native FFmpeg integration.
+- [ ] Google Drive and other cloud storage adapters.
+- [ ] Torrent and Usenet clients.
+- [ ] Archive extraction, joining, and other processing utilities.
+- [ ] Device testing for session import, background restrictions, large files, network changes, and cancellation.
+
+The queue and status history are stored locally, but an in-progress network transfer is not byte-resumable yet. After an interrupted process, an unfinished item is re-queued and starts again from the beginning. A selected upload file is copied to app cache; Android may clear cache under storage pressure, in which case that item must be selected again.
+
+**This is an incremental Android port, not yet a complete replacement for MLTB.** External Linux services such as aria2, qBittorrent, rclone, SABnzbd, and JDownloader cannot simply be copied into Android; each needs a compatible Android implementation and dedicated testing.
 
 ## Build
 
@@ -65,13 +72,23 @@ Open the repository in Android Studio and sync Gradle.
 
 Requirements: JDK 17, Android SDK 35, Android Gradle Plugin 8.7.3, Gradle 8.9.
 
-Build the debug APK with the Gradle wrapper after one is added, or use an installed compatible Gradle distribution:
+Build the debug APK with an installed compatible Gradle distribution:
 
 ```bash
-gradle assembleDebug
+gradle --no-daemon assembleDebug
 ```
 
+GitHub Actions builds the debug APK and publishes it as the `MLB-Manager-debug` workflow artifact after a successful build.
+
 Chaquopy documentation: https://chaquo.com/chaquopy/doc/current/android.html
+
+## Porting rules
+
+1. Preserve upstream Python business logic where it does not depend on a server process or unsupported system executable.
+2. Keep the app single-user: Android UI actions call the local Python engine directly instead of sending bot commands to a remote bot.
+3. Replace fixed paths, shell scripts, daemon assumptions, and server-side process managers with Android-compatible implementations.
+4. Never silently expose an unported feature as functional. Features remain marked unavailable until their Android backend is implemented and tested.
+5. Retain the upstream MIT license and attribution for reused code.
 
 ## Upstream
 
