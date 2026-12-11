@@ -21,6 +21,7 @@ import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.collectAsState
 import android.os.Environment
 import java.io.File
 import java.io.FileOutputStream
@@ -48,6 +49,7 @@ fun MLBApp(vault: SessionVault) {
     var uploading by remember { mutableStateOf(false) }
     var connecting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val transferState by TransferState.status.collectAsState()
 
     val uploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -108,25 +110,17 @@ fun MLBApp(vault: SessionVault) {
                     Text("Choose an action", style = MaterialTheme.typography.titleMedium)
                     FilledTonalButton(
                         onClick = {
-                            scope.launch {
-                                message = "Downloading from Telegram…"
-                                val resultText = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val sessionJson = vault.load() ?: error("Import and connect a Telegram session first.")
-                                        if (!Python.isStarted()) Python.start(AndroidPlatform(context))
-                                        val target = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
-                                            ?: context.filesDir.absolutePath + "/downloads"
-                                        Python.getInstance().getModule("mlb_android.bridge")
-                                            .callAttr("download_telegram_message", sessionJson, link, target).toString()
-                                    }
-                                }
-                                if (resultText.isSuccess) {
-                                    val result = JSONObject(resultText.getOrThrow())
-                                    if (result.optBoolean("ok")) {
-                                        lastDownloadedPath = result.optString("path")
-                                        message = "Downloaded: ${result.optString("file_name")}"
-                                    } else message = result.optString("error", "Download failed.")
-                                } else message = resultText.exceptionOrNull()?.message ?: "Download failed."
+                            if (vault.load() == null) {
+                                message = "Import a Telegram session first."
+                            } else {
+                                val target = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
+                                    ?: context.filesDir.absolutePath + "/downloads"
+                                val intent = android.content.Intent(context, TransferService::class.java)
+                                    .setAction(TransferService.ACTION_DOWNLOAD)
+                                    .putExtra(TransferService.EXTRA_LINK, link)
+                                    .putExtra(TransferService.EXTRA_DESTINATION, target)
+                                androidx.core.content.ContextCompat.startForegroundService(context, intent)
+                                message = "Telegram download started in background."
                             }
                         },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -142,25 +136,11 @@ fun MLBApp(vault: SessionVault) {
                             if (path == null) {
                                 message = "Choose a file first."
                             } else {
-                                scope.launch {
-                                    uploading = true
-                                    message = "Uploading to Telegram Saved Messages…"
-                                    val resultText = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            val sessionJson = vault.load() ?: error("Import a Telegram session first.")
-                                            if (!Python.isStarted()) Python.start(AndroidPlatform(context))
-                                            Python.getInstance().getModule("mlb_android.bridge")
-                                                .callAttr("upload_to_saved_messages", sessionJson, path).toString()
-                                        }
-                                    }
-                                    uploading = false
-                                    if (resultText.isSuccess) {
-                                        val result = JSONObject(resultText.getOrThrow())
-                                        message = if (result.optBoolean("ok")) {
-                                            "Uploaded: ${result.optString("file_name")} (message ${result.optInt("message_id")})"
-                                        } else result.optString("error", "Upload failed.")
-                                    } else message = resultText.exceptionOrNull()?.message ?: "Upload failed."
-                                }
+                                val intent = android.content.Intent(context, TransferService::class.java)
+                                    .setAction(TransferService.ACTION_UPLOAD)
+                                    .putExtra(TransferService.EXTRA_FILE_PATH, path)
+                                androidx.core.content.ContextCompat.startForegroundService(context, intent)
+                                message = "Telegram upload started in background."
                             }
                         },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -174,10 +154,14 @@ fun MLBApp(vault: SessionVault) {
                         ) { Text("$action — not ported yet") }
                     }
                     if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+                    Text("Transfer engine: $transferState", style = MaterialTheme.typography.bodySmall)
                     if (lastDownloadedPath != null) Text("Saved in app Downloads: $lastDownloadedPath", style = MaterialTheme.typography.bodySmall)
                 }
                 1 -> Column(Modifier.padding(padding).fillMaxSize().padding(20.dp)) {
                     Text("Tasks", style = MaterialTheme.typography.headlineSmall)
+                    ElevatedCard(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                        Text(transferState, Modifier.padding(16.dp))
+                    }
                     ElevatedCard(Modifier.padding(top = 12.dp)) {
                         Text("Live MLTB task monitoring will appear here after Telegram transport is integrated.", Modifier.padding(16.dp))
                     }
