@@ -22,6 +22,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.os.Environment
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,8 +43,32 @@ fun MLBApp(vault: SessionVault) {
     }
     var message by remember { mutableStateOf("") }
     var lastDownloadedPath by remember { mutableStateOf<String?>(null) }
+    var selectedUploadName by remember { mutableStateOf<String?>(null) }
+    var selectedUploadPath by remember { mutableStateOf<String?>(null) }
+    var uploading by remember { mutableStateOf(false) }
     var connecting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    val uploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val copied = runCatching {
+                val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                } ?: "upload.bin"
+                val target = File(context.cacheDir, "mlb_uploads").apply { mkdirs() }
+                val safeName = name.substringAfterLast("/").take(180)
+                val file = File(target, safeName)
+                context.contentResolver.openInputStream(uri)?.use { input -> FileOutputStream(file).use { output -> input.copyTo(output) } }
+                    ?: error("Unable to read the selected file.")
+                file
+            }
+            if (copied.isSuccess) {
+                selectedUploadPath = copied.getOrThrow().absolutePath
+                selectedUploadName = copied.getOrThrow().name
+                message = "Ready to upload: $selectedUploadName"
+            } else message = copied.exceptionOrNull()?.message ?: "File selection failed."
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -106,11 +132,40 @@ fun MLBApp(vault: SessionVault) {
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         enabled = link.isNotBlank() && vault.load() != null
                     ) { Text("Download Telegram message") }
+                    OutlinedButton(
+                        onClick = { uploadPicker.launch(arrayOf("*/*")) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(selectedUploadName ?: "Choose local file to upload") }
                     FilledTonalButton(
-                        onClick = { message = "Choose a local file to upload in the next milestone." },
+                        onClick = {
+                            val path = selectedUploadPath
+                            if (path == null) {
+                                message = "Choose a file first."
+                            } else {
+                                scope.launch {
+                                    uploading = true
+                                    message = "Uploading to Telegram Saved Messages…"
+                                    val resultText = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val sessionJson = vault.load() ?: error("Import a Telegram session first.")
+                                            if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+                                            Python.getInstance().getModule("mlb_android.bridge")
+                                                .callAttr("upload_to_saved_messages", sessionJson, path).toString()
+                                        }
+                                    }
+                                    uploading = false
+                                    if (resultText.isSuccess) {
+                                        val result = JSONObject(resultText.getOrThrow())
+                                        message = if (result.optBoolean("ok")) {
+                                            "Uploaded: ${result.optString("file_name")} (message ${result.optInt("message_id")})"
+                                        } else result.optString("error", "Upload failed.")
+                                    } else message = resultText.exceptionOrNull()?.message ?: "Upload failed."
+                                }
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
-                        enabled = false
-                    ) { Text("Upload local file — not ported yet") }
+                        enabled = selectedUploadPath != null && !uploading && vault.load() != null
+                    ) { Text(if (uploading) "Uploading…" else "Upload to Saved Messages") }
                     actions.forEach { action ->
                         FilledTonalButton(
                             onClick = { message = "This MLTB module has not yet been ported to the local Android engine." },
