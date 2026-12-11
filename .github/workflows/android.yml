@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   assemble:
     runs-on: ubuntu-24.04
@@ -26,14 +30,13 @@ jobs:
         uses: android-actions/setup-android@v4
         with:
           cmdline-tools-version: 15859902
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+          # setup-android splits this value on spaces; keep it on one line.
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
       - name: Build debug APK
-        run: gradle assembleDebug
+        run: gradle --no-daemon assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: MLB-Manager-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
