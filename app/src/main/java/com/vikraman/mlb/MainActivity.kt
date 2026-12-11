@@ -16,6 +16,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,6 +39,8 @@ fun MLBApp(vault: SessionVault) {
         mutableStateOf(if (runCatching { vault.load() }.getOrNull() != null) "Session imported (encrypted)" else "Not connected")
     }
     var message by remember { mutableStateOf("") }
+    var connecting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -94,6 +101,28 @@ fun MLBApp(vault: SessionVault) {
                             Text("Import a JSON session file. Its contents are encrypted using an AES key protected by Android Keystore.")
                             OutlinedButton(onClick = { picker.launch(arrayOf("application/json", "text/json", "text/plain")) }) { Text("Import session JSON") }
                             Text(sessionState, color = if (sessionState.startsWith("Not")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                            FilledTonalButton(onClick = {
+                                connecting = true
+                                message = "Checking Telegram session on this device…"
+                                scope.launch {
+                                    val outcome = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val sessionJson = vault.load() ?: error("Import a session JSON first.")
+                                            if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+                                            Python.getInstance().getModule("mlb_android.bridge")
+                                                .callAttr("check_session", sessionJson).toString()
+                                        }
+                                    }
+                                    connecting = false
+                                    if (outcome.isSuccess) {
+                                        val result = JSONObject(outcome.getOrThrow())
+                                        if (result.optBoolean("ok")) {
+                                            sessionState = "Connected as @${result.optString("username", "user")}"
+                                            message = "Telegram authentication successful."
+                                        } else message = result.optString("error", "Telegram connection failed.")
+                                    } else message = outcome.exceptionOrNull()?.message ?: "Connection failed."
+                                }
+                            }, enabled = !connecting && vault.load() != null) { Text(if (connecting) "Connecting…" else "Connect to Telegram") }
                             if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
                         }
                     }
