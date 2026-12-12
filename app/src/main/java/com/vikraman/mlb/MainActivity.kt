@@ -55,6 +55,7 @@ fun MLBApp(vault: SessionVault) {
     var message by remember { mutableStateOf("") }
     var selectedUploadName by remember { mutableStateOf<String?>(null) }
     var selectedUploadPath by remember { mutableStateOf<String?>(null) }
+    var preparingUpload by remember { mutableStateOf(false) }
     var connecting by remember { mutableStateOf(false) }
     var sessionAvailable by remember { mutableStateOf(runCatching { vault.load() != null }.getOrDefault(false)) }
     var notificationPermissionGranted by remember {
@@ -81,27 +82,47 @@ fun MLBApp(vault: SessionVault) {
     }
 
     val uploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            val copied = runCatching {
-                val name = context.contentResolver.query(
-                    uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
-                } ?: "upload.bin"
-                val target = File(context.filesDir, "queued_uploads").apply { mkdirs() }
-                val safeName = name.substringAfterLast("/").replace(Regex("[^A-Za-z0-9._ -]"), "_").take(140)
-                val file = File(target, UUID.randomUUID().toString() + "_" + safeName)
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(file).use { output -> input.copyTo(output) }
-                } ?: error("Unable to read the selected file.")
-                file
-            }
-            if (copied.isSuccess) {
-                selectedUploadPath = copied.getOrThrow().absolutePath
-                selectedUploadName = copied.getOrThrow().name
-                message = "Ready to upload: $selectedUploadName"
-            } else {
-                message = copied.exceptionOrNull()?.message ?: "File selection failed."
+        if (uri != null && !preparingUpload) {
+            preparingUpload = true
+            scope.launch {
+                val copied = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val name = context.contentResolver.query(
+                            uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        } ?: "upload.bin"
+                        val safeName = name.substringAfterLast("/")
+                            .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+                            .take(140)
+                            .ifBlank { "upload.bin" }
+                        val target = File(context.filesDir, "queued_uploads").apply { mkdirs() }
+                        val file = File(target, UUID.randomUUID().toString() + "_" + safeName)
+                        try {
+                            val input = context.contentResolver.openInputStream(uri)
+                                ?: error("Unable to read the selected file.")
+                            input.use { source ->
+                                FileOutputStream(file).use { output ->
+                                    source.copyTo(output)
+                                    output.flush()
+                                    output.fd.sync()
+                                }
+                            }
+                        } catch (error: Exception) {
+                            file.delete()
+                            throw error
+                        }
+                        file to safeName
+                    }
+                }
+                preparingUpload = false
+                if (copied.isSuccess) {
+                    selectedUploadPath = copied.getOrThrow().first.absolutePath
+                    selectedUploadName = copied.getOrThrow().second
+                    message = "Ready to upload: $selectedUploadName"
+                } else {
+                    message = copied.exceptionOrNull()?.message ?: "File selection failed."
+                }
             }
         }
     }
@@ -198,9 +219,10 @@ fun MLBApp(vault: SessionVault) {
                     Text("Files larger than 1800 MiB are automatically sent as numbered parts.", style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(
                         onClick = { uploadPicker.launch(arrayOf("*/*")) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !preparingUpload
                     ) {
-                        Text(selectedUploadName ?: "Choose file")
+                        Text(if (preparingUpload) "Copying selected file…" else selectedUploadName ?: "Choose file")
                     }
                     FilledTonalButton(
                         onClick = {
@@ -219,7 +241,7 @@ fun MLBApp(vault: SessionVault) {
                             }
                         },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
-                        enabled = selectedUploadPath != null && sessionAvailable
+                        enabled = selectedUploadPath != null && sessionAvailable && !preparingUpload
                     ) {
                         Text("Upload to Telegram Saved Messages")
                     }
