@@ -243,8 +243,9 @@ class TransferService : Service() {
     }
 
     override fun onDestroy() {
+        // The Python bridge runs synchronously on the IO worker. Avoid closing the
+        // database while a cancellation callback could still be writing progress.
         scope.cancel()
-        if (::store.isInitialized) store.close()
         super.onDestroy()
     }
 
