@@ -1,8 +1,10 @@
 package com.vikraman.mlb
 
-import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Environment
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.PermissionChecker
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +56,19 @@ fun MLBApp(vault: SessionVault) {
     var selectedUploadName by remember { mutableStateOf<String?>(null) }
     var selectedUploadPath by remember { mutableStateOf<String?>(null) }
     var connecting by remember { mutableStateOf(false) }
+    var sessionAvailable by remember { mutableStateOf(runCatching { vault.load() != null }.getOrDefault(false)) }
+    var notificationPermissionGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < 33 ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationPermissionGranted = granted
+        message = if (granted) "Transfer notifications enabled." else "Notifications are off. Transfers can still run, but progress alerts may be hidden."
+    }
     val scope = rememberCoroutineScope()
     val tasks by TransferState.tasks.collectAsState()
 
@@ -97,6 +113,7 @@ fun MLBApp(vault: SessionVault) {
             }
             if (result.isSuccess) {
                 sessionState = "Session imported (encrypted)"
+                sessionAvailable = true
                 message = "Session JSON encrypted and saved on this device."
             } else {
                 message = result.exceptionOrNull()?.message ?: "Import failed."
@@ -240,6 +257,31 @@ fun MLBApp(vault: SessionVault) {
                                 color = if (sessionState.startsWith("Not")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.labelMedium
                             )
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                Text(
+                                    if (notificationPermissionGranted) "Notifications enabled" else "Notifications are disabled; progress notifications may be hidden.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    },
+                                    enabled = !notificationPermissionGranted
+                                ) {
+                                    Text("Enable transfer notifications")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching { vault.clear() }
+                                    sessionAvailable = false
+                                    sessionState = "Not connected"
+                                    message = "Encrypted Telegram session cleared from this device."
+                                },
+                                enabled = sessionAvailable
+                            ) {
+                                Text("Remove Telegram session")
+                            }
                             FilledTonalButton(
                                 onClick = {
                                     connecting = true
@@ -267,7 +309,7 @@ fun MLBApp(vault: SessionVault) {
                                         }
                                     }
                                 },
-                                enabled = !connecting && vault.load() != null
+                                enabled = !connecting && sessionAvailable
                             ) {
                                 Text(if (connecting) "Connecting…" else "Connect to Telegram")
                             }
