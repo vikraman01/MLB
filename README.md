@@ -62,7 +62,7 @@ A Telethon StringSession is **not interchangeable** with a Pyrogram/Kurigram ses
 - [ ] Archive extraction, joining, and other processing utilities.
 - [ ] Device testing for session import, background restrictions, large files, network changes, and cancellation.
 
-The queue and status history are stored locally, but an in-progress network transfer is not byte-resumable yet. After an interrupted process, an unfinished item is re-queued and starts again from the beginning. A selected upload file is copied to app cache; Android may clear cache under storage pressure, in which case that item must be selected again.
+The queue and status history are stored locally, but an in-progress network transfer is not byte-resumable yet. After an interrupted process, an unfinished item is re-queued and starts again from the beginning. A selected upload file is copied to persistent app-private storage under `files/queued_uploads`, so Android cache cleanup does not silently remove queued upload sources. The file remains private to the app and is removed when the app's data is cleared or the app is uninstalled.
 
 **This is an incremental Android port, not yet a complete replacement for MLTB.** External Linux services such as aria2, qBittorrent, rclone, SABnzbd, and JDownloader cannot simply be copied into Android; each needs a compatible Android implementation and dedicated testing.
 
