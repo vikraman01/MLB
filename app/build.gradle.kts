@@ -17,7 +17,6 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildFeatures { compose = true }
-    sourceSets.getByName("main").python.srcDir("src/main/python")
 }
 
 chaquopy {
