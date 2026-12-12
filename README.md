@@ -43,26 +43,31 @@ A Telethon StringSession is **not interchangeable** with a Pyrogram/Kurigram ses
 - [x] Authenticate an imported Pyrogram/Kurigram session and display the account.
 - [x] Download media from public and private Telegram message links.
 - [x] Download direct HTTP(S) URLs without requiring a Telegram login.
+- [x] Queue multiple HTTP(S) URLs by entering one link per line.
+- [x] Resume interrupted direct HTTP(S) downloads with validated HTTP Range requests.
 - [x] Upload a selected local file to Telegram Saved Messages.
+- [x] Split uploads larger than 1800 MiB into numbered Telegram messages.
 - [x] Persist transfer tasks and their statuses in a local SQLite database.
 - [x] Process transfers sequentially in an Android foreground service.
 - [x] Show byte progress in the task list and foreground notification.
 - [x] Cancel queued transfers and request cancellation of an active transfer.
 - [x] Retry failed or cancelled transfers.
+- [x] Clear completed, failed, and cancelled task history without deleting active work.
+- [x] Validate session JSON before encrypting it and remove its Android Keystore key on logout.
 - [x] Re-queue interrupted running tasks when Android recreates the transfer service.
 - [x] Correct Android SDK package installation in GitHub Actions and cancel redundant CI runs.
 
 ## Current limitations / next milestones
 
-- [ ] Split large files into multiple Telegram uploads.
-- [ ] Pause/resume and more resilient retry with backoff.
+- [ ] Pause/resume active transfers from the queue UI.
+- [ ] More resilient retry with backoff and network-aware scheduling.
 - [ ] yt-dlp media extraction and native FFmpeg integration.
 - [ ] Google Drive and other cloud storage adapters.
 - [ ] Torrent and Usenet clients.
 - [ ] Archive extraction, joining, and other processing utilities.
 - [ ] Device testing for session import, background restrictions, large files, network changes, and cancellation.
 
-The queue and status history are stored locally, but an in-progress network transfer is not byte-resumable yet. After an interrupted process, an unfinished item is re-queued and starts again from the beginning. A selected upload file is copied to persistent app-private storage under `files/queued_uploads`, so Android cache cleanup does not silently remove queued upload sources. The file remains private to the app and is removed when the app's data is cleared or the app is uninstalled.
+The queue and status history are stored locally. Direct HTTP(S) downloads keep a validated `.part` file and can resume with HTTP Range when the server supports it; Telegram media transfers and uploads restart from the beginning after process interruption. A selected upload file is copied to persistent app-private storage under `files/queued_uploads`, so Android cache cleanup does not silently remove queued upload sources. The file remains private to the app and is removed when the app's data is cleared or the app is uninstalled.
 
 **This is an incremental Android port, not yet a complete replacement for MLTB.** External Linux services such as aria2, qBittorrent, rclone, SABnzbd, and JDownloader cannot simply be copied into Android; each needs a compatible Android implementation and dedicated testing.
 
