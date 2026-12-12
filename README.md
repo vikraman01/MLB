@@ -70,7 +70,7 @@ The queue and status history are stored locally, but an in-progress network tran
 
 Open the repository in Android Studio and sync Gradle.
 
-Requirements: JDK 17, Android SDK 35, Android Gradle Plugin 8.7.3, Gradle 8.9.
+Requirements: JDK 17, Python 3.13, Android SDK 35, Android Gradle Plugin 8.7.3, Gradle 8.9. Chaquopy uses Python 3.13 on the build machine to install and package Python requirements.
 
 Build the debug APK with an installed compatible Gradle distribution:
 
