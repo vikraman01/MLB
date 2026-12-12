@@ -33,6 +33,12 @@ class RangeHandler(BaseHTTPRequestHandler):
         if range_header:
             self.__class__.seen_ranges.append(range_header)
             start = int(range_header.split("=")[1].split("-")[0])
+            if start >= len(self.body):
+                self.send_response(416)
+                self.send_header("Content-Range", "bytes */%d" % len(self.body))
+                self.send_header("ETag", '"mlb-test-v1"')
+                self.end_headers()
+                return
             payload = self.body[start:]
             self.send_response(206)
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, len(self.body) - 1, len(self.body)))
@@ -89,6 +95,29 @@ class BridgeTests(unittest.TestCase):
         self.assertNotIn("..", cleaned)
         self.assertNotIn("/", cleaned)
         self.assertNotIn("\\", cleaned)
+
+    def test_complete_partial_download_recovers_from_http_416(self):
+        with tempfile.TemporaryDirectory() as destination:
+            target = os.path.join(destination, "asset.bin")
+            partial = target + ".part"
+            metadata = partial + ".json"
+            with open(partial, "wb") as partial_file:
+                partial_file.write(RangeHandler.body)
+            with open(metadata, "w", encoding="utf-8") as metadata_file:
+                json.dump({
+                    "url": self.url,
+                    "etag": '"mlb-test-v1"',
+                    "last_modified": None,
+                }, metadata_file)
+
+            result = json.loads(bridge.download_direct_url(self.url, destination))
+            self.assertTrue(result["ok"], result.get("error"))
+            self.assertEqual(result["bytes"], len(RangeHandler.body))
+            self.assertEqual(result["resumed_from"], len(RangeHandler.body))
+            with open(target, "rb") as downloaded:
+                self.assertEqual(downloaded.read(), RangeHandler.body)
+            self.assertFalse(os.path.exists(partial))
+            self.assertFalse(os.path.exists(metadata))
 
     def test_cancelled_direct_download_resumes_using_range(self):
         RangeHandler.seen_ranges = []
