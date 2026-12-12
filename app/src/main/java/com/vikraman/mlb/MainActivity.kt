@@ -34,6 +34,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,9 +85,9 @@ fun MLBApp(vault: SessionVault) {
                 )?.use { cursor ->
                     if (cursor.moveToFirst()) cursor.getString(0) else null
                 } ?: "upload.bin"
-                val target = File(context.cacheDir, "mlb_uploads").apply { mkdirs() }
-                val safeName = name.substringAfterLast("/").take(180)
-                val file = File(target, safeName)
+                val target = File(context.filesDir, "queued_uploads").apply { mkdirs() }
+                val safeName = name.substringAfterLast("/").replace(Regex("[^A-Za-z0-9._ -]"), "_").take(140)
+                val file = File(target, UUID.randomUUID().toString() + "_" + safeName)
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(file).use { output -> input.copyTo(output) }
                 } ?: error("Unable to read the selected file.")
