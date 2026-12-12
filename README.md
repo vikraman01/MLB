@@ -12,7 +12,7 @@ MLTB is a Python application built around a Telegram bot process and several ext
 
 - Kotlin + Jetpack Compose for the Android UI.
 - Chaquopy embeds CPython in the APK.
-- Kurigram (the Pyrogram-compatible client used by current MLTB) is the Telegram MTProto adapter.
+- Kurigram 2.2.28 (the Pyrogram-compatible client used by current MLTB) is the Telegram MTProto adapter. Its pure-Python PyAES dependency is vendored from the upstream MIT-licensed source because Chaquopy's binary-only package resolver cannot install the upstream source-only PyAES release.
 - Android Keystore-backed AES-GCM encryption protects imported session JSON.
 - A SQLite-backed local task store records queued, running, successful, failed, and cancelled transfers.
 - A serial Android dataSync foreground service owns long-running transfers and updates its notification.
