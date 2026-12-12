@@ -22,6 +22,7 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.13"
+        buildPython("python3.13")
         pip { install("kurigram") }
     }
 }
