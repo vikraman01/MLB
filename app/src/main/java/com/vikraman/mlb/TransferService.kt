@@ -36,6 +36,7 @@ class TransferService : Service() {
     @Volatile private var activeTaskId: String? = null
     @Volatile private var activeCancelSignal: AtomicBoolean? = null
     @Volatile private var lastNotificationUpdate = 0L
+    @Volatile private var latestStartId = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -46,6 +47,7 @@ class TransferService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         if (intent == null) {
             if (store.hasQueued()) {
                 startForeground(notificationId, notification("Resuming queued transfers…"))
@@ -113,10 +115,22 @@ class TransferService : Service() {
                 withContext(Dispatchers.Main) {
                     processingJob = null
                     refreshTasks()
-                    if (store.hasQueued()) ensureProcessing()
-                    else {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
+                    if (store.hasQueued()) {
+                        ensureProcessing()
+                    } else {
+                        // Do not stop the service if a newer start command arrived while
+                        // the worker was draining its queue.
+                        val stopId = latestStartId
+                        if (stopSelfResult(stopId)) {
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                        } else if (store.hasQueued()) {
+                            ensureProcessing()
+                        } else {
+                            // A newer command may have been a cancel/no-op action.
+                            if (stopSelfResult(latestStartId)) {
+                                stopForeground(STOP_FOREGROUND_REMOVE)
+                            }
+                        }
                     }
                 }
             }
