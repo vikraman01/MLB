@@ -191,7 +191,7 @@ def download_direct_url(url, destination, progress_listener=None):
         except HTTPError as http_error:
             if http_error.code == 416 and offset > 0:
                 unsatisfied_range = re.fullmatch(
-                    r"bytes \\*/(\\d+)",
+                    r"bytes \*/(\d+)",
                     http_error.headers.get("Content-Range", "").strip(),
                 )
                 remote_size = int(unsatisfied_range.group(1)) if unsatisfied_range else -1
