@@ -23,7 +23,12 @@ chaquopy {
     defaultConfig {
         version = "3.13"
         buildPython("python3.13")
-        pip { install("kurigram") }
+        pip {
+            // Chaquopy 17 uses binary-only PyPI resolution. PyAES is pure Python
+            // and its upstream release is sdist-only, so vendor its MIT source.
+            install("./pyaes_vendor")
+            install("kurigram==2.2.28")
+        }
     }
 }
 
