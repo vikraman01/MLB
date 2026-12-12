@@ -73,7 +73,10 @@ fun MLBApp(vault: SessionVault) {
     val tasks by TransferState.tasks.collectAsState()
 
     LaunchedEffect(Unit) {
-        val savedTasks = withContext(Dispatchers.IO) { TransferTaskStore(context).allTasks() }
+        val savedTasks = withContext(Dispatchers.IO) {
+            val store = TransferTaskStore(context)
+            try { store.allTasks() } finally { store.close() }
+        }
         TransferState.publish(savedTasks)
     }
 
@@ -163,15 +166,27 @@ fun MLBApp(vault: SessionVault) {
                     )
                     FilledTonalButton(
                         onClick = {
-                            val target = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
-                                ?: context.filesDir.absolutePath + "/downloads"
-                            val intent = Intent(context, TransferService::class.java)
-                                .setAction(TransferService.ACTION_DOWNLOAD)
-                                .putExtra(TransferService.EXTRA_LINK, link.trim())
-                                .putExtra(TransferService.EXTRA_DESTINATION, target)
-                            ContextCompat.startForegroundService(context, intent)
-                            message = "Download added to the task queue."
-                            tab = 1
+                            val links = link.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+                            val hasInvalidLink = links.any { candidate ->
+                                val parsed = android.net.Uri.parse(candidate)
+                                (parsed.scheme != "http" && parsed.scheme != "https") || parsed.host.isNullOrBlank()
+                            }
+                            if (links.isEmpty()) {
+                                message = "Enter at least one URL."
+                            } else if (hasInvalidLink) {
+                                message = "Enter one valid HTTP(S) URL per line."
+                            } else {
+                                val target = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
+                                    ?: context.filesDir.absolutePath + "/downloads"
+                                val intent = Intent(context, TransferService::class.java)
+                                    .setAction(TransferService.ACTION_DOWNLOAD)
+                                    .putExtra(TransferService.EXTRA_LINKS, links.joinToString("\n"))
+                                    .putExtra(TransferService.EXTRA_DESTINATION, target)
+                                ContextCompat.startForegroundService(context, intent)
+                                message = if (links.size == 1) "Download added to the task queue."
+                                    else "${links.size} downloads added to the task queue."
+                                tab = 1
+                            }
                         },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         enabled = link.isNotBlank()
@@ -223,7 +238,33 @@ fun MLBApp(vault: SessionVault) {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Task queue", style = MaterialTheme.typography.headlineSmall)
-                        Text("${tasks.count { it.status == TransferTaskStore.QUEUED }} queued", style = MaterialTheme.typography.labelLarge)
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Text("${tasks.count { it.status == TransferTaskStore.QUEUED }} queued", style = MaterialTheme.typography.labelLarge)
+                            TextButton(
+                                enabled = tasks.any {
+                                    it.status == TransferTaskStore.SUCCEEDED ||
+                                        it.status == TransferTaskStore.FAILED ||
+                                        it.status == TransferTaskStore.CANCELLED
+                                },
+                                onClick = {
+                                    scope.launch {
+                                        val result = withContext(Dispatchers.IO) {
+                                            val store = TransferTaskStore(context)
+                                            try {
+                                                val removed = store.clearFinished()
+                                                removed to store.allTasks()
+                                            } finally {
+                                                store.close()
+                                            }
+                                        }
+                                        TransferState.publish(result.second)
+                                        message = "${result.first} finished task(s) removed."
+                                    }
+                                }
+                            ) {
+                                Text("Clear finished")
+                            }
+                        }
                     }
                     if (tasks.isEmpty()) {
                         Text("No transfers yet. Start a download or upload from the Transfer tab.")
