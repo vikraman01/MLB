@@ -26,6 +26,10 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.13"
+      - name: Verify Python bridge
+        run: |
+          python -m compileall -q app/src/main/python tests
+          python -m unittest discover -s tests -v
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
