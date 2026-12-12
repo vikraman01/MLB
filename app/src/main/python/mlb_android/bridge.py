@@ -144,28 +144,91 @@ def _safe_filename(name):
 
 
 def download_direct_url(url, destination, progress_listener=None):
-    """Stream an HTTP(S) URL to app storage without buffering the entire file."""
-    temporary_path = None
+    """Stream an HTTP(S) URL to app storage and resume a partial file using HTTP Range."""
     try:
-        parsed = urlsplit(url.strip())
+        original_url = url.strip()
+        parsed = urlsplit(original_url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError("Enter a direct HTTP or HTTPS download URL.")
         os.makedirs(destination, exist_ok=True)
-        request = Request(url.strip(), headers={"User-Agent": "MLB-Android/0.4"})
+        request = Request(original_url, headers={"User-Agent": "MLB-Android/0.4"})
+
+        # Get the output name from a metadata-only request when possible. If HEAD
+        # is unsupported, the GET response below supplies the filename.
+        filename = unquote(os.path.basename(parsed.path)) or "download.bin"
+        target_path = os.path.join(destination, _safe_filename(filename))
+        partial_path = target_path + ".part"
+        metadata_path = partial_path + ".json"
+
+        metadata = {}
+        if os.path.isfile(metadata_path):
+            try:
+                with open(metadata_path, "r", encoding="utf-8") as meta_file:
+                    metadata = json.load(meta_file)
+            except Exception:
+                metadata = {}
+
+        offset = 0
+        if os.path.isfile(partial_path) and metadata.get("url") == original_url:
+            offset = os.path.getsize(partial_path)
+        else:
+            if os.path.exists(partial_path):
+                os.remove(partial_path)
+            if os.path.exists(metadata_path):
+                os.remove(metadata_path)
+
+        headers = {"User-Agent": "MLB-Android/0.4"}
+        if offset > 0:
+            headers["Range"] = "bytes={}-".format(offset)
+            validator = metadata.get("etag") or metadata.get("last_modified")
+            if validator:
+                headers["If-Range"] = validator
+
+        request = Request(original_url, headers=headers)
         with urlopen(request, timeout=30) as response:
+            status = getattr(response, "status", response.getcode())
+            content_range = response.headers.get("Content-Range", "")
+            range_match = re.match(r"bytes (\d+)-(\d+)/(\d+|\*)", content_range)
+
+            # The server may ignore Range and return a fresh 200 response.
+            if offset > 0 and status != 206:
+                offset = 0
+            elif offset > 0 and (not range_match or int(range_match.group(1)) != offset):
+                raise RuntimeError("Server returned an invalid byte range; partial download was kept.")
+
             disposition = Message()
             disposition["content-disposition"] = response.headers.get("Content-Disposition", "")
-            filename = disposition.get_filename()
-            if not filename:
-                filename = unquote(os.path.basename(urlsplit(response.geturl()).path))
-            filename = _safe_filename(filename or "download.bin")
-            target_path = os.path.join(destination, filename)
-            temporary_path = target_path + ".part"
-            total = int(response.headers.get("Content-Length") or 0)
-            current = 0
+            response_filename = disposition.get_filename()
+            if response_filename:
+                new_name = _safe_filename(response_filename)
+                if new_name != os.path.basename(target_path):
+                    target_path = os.path.join(destination, new_name)
+                    partial_path = target_path + ".part"
+                    metadata_path = partial_path + ".json"
+                    # A resumed response must not silently change its destination name.
+                    if offset > 0:
+                        raise RuntimeError("Server filename changed during a resumed download.")
+
+            if range_match and range_match.group(3) != "*":
+                total = int(range_match.group(3))
+            else:
+                content_length = int(response.headers.get("Content-Length") or 0)
+                total = offset + content_length if content_length > 0 else 0
+
+            new_metadata = {
+                "url": original_url,
+                "etag": response.headers.get("ETag"),
+                "last_modified": response.headers.get("Last-Modified"),
+            }
+            with open(metadata_path, "w", encoding="utf-8") as meta_file:
+                json.dump(new_metadata, meta_file)
+
+            current = offset
             if progress_listener is not None:
-                progress_listener.onProgress(0, total)
-            with open(temporary_path, "wb") as output:
+                progress_listener.onProgress(current, total)
+
+            mode = "ab" if offset > 0 else "wb"
+            with open(partial_path, mode) as output:
                 while True:
                     chunk = response.read(256 * 1024)
                     if not chunk:
@@ -176,19 +239,23 @@ def download_direct_url(url, destination, progress_listener=None):
                         progress_listener.onProgress(current, total)
                         if progress_listener.isCancelled():
                             raise RuntimeError("Transfer cancelled by user.")
-            os.replace(temporary_path, target_path)
-            return json.dumps({
-                "ok": True,
-                "path": target_path,
-                "file_name": os.path.basename(target_path),
-                "bytes": current,
-            })
+
+            if total > 0 and current != total:
+                raise RuntimeError(
+                    "Download ended at {} of {} bytes. Partial data is saved for retry.".format(current, total)
+                )
+
+        os.replace(partial_path, target_path)
+        if os.path.exists(metadata_path):
+            os.remove(metadata_path)
+        return json.dumps({
+            "ok": True,
+            "path": target_path,
+            "file_name": os.path.basename(target_path),
+            "bytes": current,
+            "resumed_from": offset,
+        })
     except Exception as exc:
-        if temporary_path and os.path.exists(temporary_path):
-            try:
-                os.remove(temporary_path)
-            except OSError:
-                pass
         log.exception("Direct URL download failed")
         return json.dumps({"ok": False, "error": str(exc)})
 
