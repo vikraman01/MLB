@@ -192,7 +192,7 @@ fun MLBApp(vault: SessionVault) {
                             val path = selectedUploadPath
                             if (path == null) {
                                 message = "Choose a file first."
-                            } else if (vault.load() == null) {
+                            } else if (!sessionAvailable) {
                                 message = "Import a Telegram session first."
                             } else {
                                 val intent = Intent(context, TransferService::class.java)
@@ -204,7 +204,7 @@ fun MLBApp(vault: SessionVault) {
                             }
                         },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
-                        enabled = selectedUploadPath != null && vault.load() != null
+                        enabled = selectedUploadPath != null && sessionAvailable
                     ) {
                         Text("Upload to Telegram Saved Messages")
                     }
