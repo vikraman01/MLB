@@ -124,6 +124,13 @@ class TransferTaskStore(context: Context) :
         return enqueue(old.action, old.input, old.destination)
     }
 
+    /** Remove terminal task history without touching queued or running transfers. */
+    fun clearFinished(): Int = writableDatabase.delete(
+        "tasks",
+        "status IN (?, ?, ?)",
+        arrayOf(SUCCEEDED, FAILED, CANCELLED)
+    )
+
     /** Resume queued work after Android recreates the service/process. */
     fun recoverInterruptedTasks() {
         val values = ContentValues().apply {
