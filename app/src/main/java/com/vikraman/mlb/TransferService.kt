@@ -18,6 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
@@ -100,6 +101,7 @@ class TransferService : Service() {
                         val result = executeTask(task, cancelSignal)
                         if (!result.optBoolean("ok")) error(result.optString("error", "Transfer failed."))
                         val fileName = result.optString("file_name").takeIf { it.isNotBlank() }
+                        if (task.action == "UPLOAD") removeQueuedUploadSource(task.input)
                         val message = if (fileName != null) "Completed: $fileName" else "Completed"
                         store.updateStatus(task.id, TransferTaskStore.SUCCEEDED, message)
                     } catch (error: Exception) {
@@ -178,6 +180,17 @@ class TransferService : Service() {
             else -> error("Unsupported transfer type: ${task.action}")
         }
         return JSONObject(raw)
+    }
+
+    /** Delete only our own staged source copy after a successful upload. */
+    private fun removeQueuedUploadSource(path: String) {
+        runCatching {
+            val queueDirectory = File(filesDir, "queued_uploads").canonicalFile
+            val source = File(path).canonicalFile
+            if (source.parentFile == queueDirectory && source.isFile) {
+                source.delete()
+            }
+        }
     }
 
     private fun isTelegramMessageLink(value: String): Boolean {
