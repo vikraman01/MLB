@@ -11,6 +11,7 @@ import re
 import tempfile
 from email.message import Message
 from urllib.parse import unquote, urlsplit
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 log = logging.getLogger("MLB")
@@ -185,7 +186,45 @@ def download_direct_url(url, destination, progress_listener=None):
                 headers["If-Range"] = validator
 
         request = Request(original_url, headers=headers)
-        with urlopen(request, timeout=30) as response:
+        try:
+            response_context = urlopen(request, timeout=30)
+        except HTTPError as http_error:
+            if http_error.code == 416 and offset > 0:
+                unsatisfied_range = re.fullmatch(
+                    r"bytes \\*/(\\d+)",
+                    http_error.headers.get("Content-Range", "").strip(),
+                )
+                remote_size = int(unsatisfied_range.group(1)) if unsatisfied_range else -1
+                remote_etag = http_error.headers.get("ETag")
+                remote_modified = http_error.headers.get("Last-Modified")
+                validator_matches = (
+                    bool(metadata.get("etag")) and remote_etag == metadata.get("etag")
+                ) or (
+                    bool(metadata.get("last_modified"))
+                    and remote_modified == metadata.get("last_modified")
+                )
+                http_error.close()
+                if remote_size == offset and validator_matches:
+                    os.replace(partial_path, target_path)
+                    if os.path.exists(metadata_path):
+                        os.remove(metadata_path)
+                    return json.dumps({
+                        "ok": True,
+                        "path": target_path,
+                        "file_name": os.path.basename(target_path),
+                        "bytes": offset,
+                        "resumed_from": offset,
+                    })
+
+                # An unvalidated or stale partial must never be reported as complete.
+                if os.path.exists(partial_path):
+                    os.remove(partial_path)
+                if os.path.exists(metadata_path):
+                    os.remove(metadata_path)
+                return download_direct_url(original_url, destination, progress_listener)
+            raise
+
+        with response_context as response:
             status = getattr(response, "status", response.getcode())
             content_range = response.headers.get("Content-Range", "")
             range_match = re.match(r"bytes (\d+)-(\d+)/(\d+|\*)", content_range)
