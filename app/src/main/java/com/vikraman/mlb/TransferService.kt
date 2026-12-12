@@ -60,10 +60,15 @@ class TransferService : Service() {
         startForeground(notificationId, notification("Preparing transfer queue…"))
         when (intent.action) {
             ACTION_DOWNLOAD -> {
-                val link = intent.getStringExtra(EXTRA_LINK)?.trim().orEmpty()
-                if (link.isNotBlank()) {
-                    val destination = intent.getStringExtra(EXTRA_DESTINATION) ?: filesDir.absolutePath
-                    store.enqueue("DOWNLOAD", link, destination)
+                val links = intent.getStringExtra(EXTRA_LINKS)
+                    ?.lineSequence()
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotBlank() }
+                    ?.toList()
+                    ?: listOf(intent.getStringExtra(EXTRA_LINK)?.trim().orEmpty())
+                val destination = intent.getStringExtra(EXTRA_DESTINATION) ?: filesDir.absolutePath
+                links.forEach { link ->
+                    if (link.isNotBlank()) store.enqueue("DOWNLOAD", link, destination)
                 }
             }
             ACTION_UPLOAD -> {
@@ -239,6 +244,7 @@ class TransferService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        if (::store.isInitialized) store.close()
         super.onDestroy()
     }
 
@@ -250,6 +256,7 @@ class TransferService : Service() {
         const val ACTION_CANCEL_TASK = "com.vikraman.mlb.CANCEL_TASK"
         const val ACTION_RETRY_TASK = "com.vikraman.mlb.RETRY_TASK"
         const val EXTRA_LINK = "link"
+        const val EXTRA_LINKS = "links"
         const val EXTRA_DESTINATION = "destination"
         const val EXTRA_FILE_PATH = "file_path"
         const val EXTRA_TASK_ID = "task_id"
